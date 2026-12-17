@@ -1,3 +1,5 @@
+import array
+import base64
 import datetime
 import json
 import math
@@ -5,7 +7,6 @@ import os
 import random
 import socket
 import pygame
-import base64
 
 W, H = 1280, 720
 CX, CY = W // 2, H // 2
@@ -31,12 +32,30 @@ SCORES_FILE = "scores.json"
 SCORES_KEPT = 10
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
 WEAPONS = [
-    dict(name="Beagle", sheet="bananashooter.png", mag=12, delay=0.15, reload=1.4,
-         auto=False, kick=8, spread=4),
-    dict(name="CN-48", sheet="cornrifle.png", mag=30, delay=0.1, reload=2.2,
-         auto=True, kick=24, spread=16),
+    dict(
+        name="Beagle",
+        sheet="bananashooter.png",
+        mag=12,
+        delay=0.225,
+        reload=2.20,
+        auto=False,
+        kick=8,
+        spread=4
+    ),
+    dict(
+        name="CN-48",
+        sheet="cornrifle.png",
+        mag=30,
+        delay=0.0955,
+        reload=2.45,
+        auto=True,
+        kick=24,
+        spread=16
+    ),
 ]
+
 FRAME_SIZE = 620
 MUZZLE = (148, 180)
 WEAPON_X = 680
@@ -49,14 +68,187 @@ CROSS_SIZES = [("Small", 4, 6), ("Medium", 6, 9), ("Large", 9, 14)]   # name, ga
 
 LEFT_X, RIGHT_X = CX - 280, CX + 280      # text columns inside the menu panel
 NAME_BOX = pygame.Rect(RIGHT_X - 240, 174, 240, 34)
-HAND_RECT_L = pygame.Rect(RIGHT_X - 184, 520, 88, 28)
-HAND_RECT_R = pygame.Rect(RIGHT_X - 88, 520, 88, 28)
-SLIDER = pygame.Rect(RIGHT_X - 300, 568, 300, 10)
+HAND_RECT_L = pygame.Rect(RIGHT_X - 184, 540, 88, 28)
+HAND_RECT_R = pygame.Rect(RIGHT_X - 88, 540, 88, 28)
+SLIDER = pygame.Rect(RIGHT_X - 300, 588, 300, 10)
 SENS_MIN, SENS_MAX = 0.2, 3.0
-CONTROLS = [("Left mouse", "Shoot"), ("A / D  or  Left / Right", "Move left / right"),
-            ("R", "Reload"), ("2 / 3", "Banana / CN-48"), ("Hold Tab", "Scoreboard"),
-            ("Esc", "Menu / resume"), ("F11", "Fullscreen")]
+CONTROLS = [("Left mouse", "Shoot"), ("A / D", "Move left / right"),
+            ("R", "Reload"), ("Q", "Last Weapon"), ("Hold Tab", "Scoreboard"),
+            ("Esc", "Menu / resume"), ("F5", "Quick restart"), ("F11", "Fullscreen")]
 THUMB_W, THUMB_H = 310, 174
+
+SAMPLE_RATE = 22050
+SOUNDS = {}
+SOUND_MUTED = False
+
+
+def _synth_sfx(kind, dur, vol=0.25):
+    if not pygame.mixer.get_init():
+        return None
+
+    n = max(1, int(SAMPLE_RATE * dur))
+    buf = array.array("h")
+
+    phase = 0.0
+    mod_phase = 0.0
+    amp = int(32767 * max(0.0, min(1.0, vol)))
+
+    for i in range(n):
+        t = i / max(1, n - 1)
+
+        # Sharp attack and smooth decay
+        attack = min(1.0, t * 100.0)
+        env = attack * ((1.0 - t) ** 1.6)
+
+        val = 0.0
+
+        if kind == "laser":
+            # Classic arcade SPACE BLASTER: PEW!
+            freq = 1900.0 * ((130.0 / 1900.0) ** (t ** 0.65))
+            phase += 2.0 * math.pi * freq / SAMPLE_RATE
+
+            fundamental = math.sin(phase)
+            harmonic = math.sin(phase * 2.0)
+            sub = math.sin(phase * 0.5)
+
+            # Brief noisy electrical attack
+            noise = (
+                math.sin(i * 127.1)
+                * math.sin(i * 311.7)
+            )
+
+            transient = math.exp(-t * 55.0)
+
+            val = (
+                0.55 * fundamental
+                + 0.20 * harmonic
+                + 0.15 * sub
+                + 0.10 * noise * transient
+            )
+
+            env *= 1.0 - 0.15 * t
+
+        elif kind == "electron":
+            # Heavy plasma cannon: PZHEWWW!
+            mod_phase += 2.0 * math.pi * 38.0 / SAMPLE_RATE
+
+            freq = (
+                950.0 * ((85.0 / 950.0) ** t)
+                + 180.0 * math.sin(mod_phase)
+            )
+
+            phase += 2.0 * math.pi * max(60.0, freq) / SAMPLE_RATE
+
+            noise = math.sin(i * 91.7) * math.sin(i * 173.3)
+
+            val = (
+                0.48 * math.sin(phase)
+                + 0.24 * math.sin(phase * 1.8)
+                + 0.13 * math.sin(phase * 2.7)
+                + 0.15 * noise * (1.0 - t)
+            )
+
+        elif kind == "hit":
+            # Metallic energy impact: KZAP!
+            freq = 320.0 * (0.25 ** t)
+            phase += 2.0 * math.pi * freq / SAMPLE_RATE
+
+            noise = math.sin(i * 137.3) * math.sin(i * 217.9)
+
+            val = (
+                0.45 * math.sin(phase)
+                + 0.30 * math.sin(phase * 2.4)
+                + 0.25 * noise
+            )
+
+            env = math.exp(-t * 7.0)
+
+        elif kind == "yolk":
+            # Alien energy burst: rising, unstable zap
+            freq = 500.0 + 1700.0 * t
+            mod_phase += 2.0 * math.pi * 22.0 / SAMPLE_RATE
+
+            freq += 180.0 * math.sin(mod_phase)
+            phase += 2.0 * math.pi * freq / SAMPLE_RATE
+
+            val = (
+                0.55 * math.sin(phase)
+                + 0.25 * math.sin(phase * 2.0)
+                + 0.20 * math.sin(phase * 3.1)
+            )
+
+        elif kind == "empty":
+            # Futuristic mechanical dry-fire click
+            freq = 180.0 - 65.0 * t
+            phase += 2.0 * math.pi * freq / SAMPLE_RATE
+
+            noise = math.sin(i * 153.7) * math.sin(i * 93.1)
+
+            val = (
+                0.65 * math.sin(phase)
+                + 0.35 * noise
+            )
+
+            env = math.exp(-t * 8.0)
+
+        elif kind == "restart":
+            # Rising sci-fi power-up sequence
+            freq = 180.0 + 1050.0 * (t ** 1.5)
+            mod_phase += 2.0 * math.pi * 8.0 / SAMPLE_RATE
+
+            freq += 90.0 * math.sin(mod_phase)
+            phase += 2.0 * math.pi * freq / SAMPLE_RATE
+
+            val = (
+                0.55 * math.sin(phase)
+                + 0.25 * math.sin(phase * 2.0)
+                + 0.20 * math.sin(phase * 3.0)
+            )
+
+            env = attack * ((1.0 - t) ** 0.8)
+
+        else:
+            phase += 2.0 * math.pi * 440.0 / SAMPLE_RATE
+            val = math.sin(phase)
+
+        # Gentle saturation for a more aggressive arcade sound
+        val = math.tanh(val * 1.5) / math.tanh(1.5)
+
+        sample = int(val * amp * env)
+        buf.append(max(-32767, min(32767, sample)))
+
+    return pygame.mixer.Sound(buffer=buf.tobytes())
+
+
+def init_sounds():
+    try:
+        if not pygame.mixer.get_init():
+            pygame.mixer.init(
+                frequency=SAMPLE_RATE,
+                size=-16,
+                channels=1,
+                buffer=512
+            )
+    except pygame.error:
+        return {}
+
+    return {
+        "shot": _synth_sfx("laser", 0.19, 0.34),
+        "beam": _synth_sfx("electron", 0.28, 0.30),
+        "hit": _synth_sfx("hit", 0.11, 0.32),
+        "yolk": _synth_sfx("yolk", 0.17, 0.30),
+        "empty": _synth_sfx("empty", 0.07, 0.18),
+        "restart": _synth_sfx("restart", 0.35, 0.24),
+    }
+
+
+def play_sound(name):
+    if SOUND_MUTED:
+        return
+
+    snd = SOUNDS.get(name)
+    if snd:
+        snd.play()
 
 
 class Game:
@@ -143,6 +335,7 @@ class Game:
             return
 
         if self.ammo == 0:
+            play_sound("empty")
             self.reload()
             return
 
@@ -152,6 +345,7 @@ class Game:
         self.cooldown = self.w['delay']
         self.recoil = 1.0
         self.flash = 0.09
+        play_sound("beam" if self.w['name'] == "CN-48" else "shot")
 
         spread = self.w['spread'] * min(self.burst, 6)
         aim_x = self.view_x + self.strafe + random.uniform(-spread, spread)
@@ -165,8 +359,11 @@ class Game:
 
                 if dist <= BULLSEYE_RADIUS:
                     t[3] = 0
+                    self.yolks += 1
+                    play_sound("yolk")
                 else:
                     t[3] -= 1
+                    play_sound("hit")
 
                 if t[3] <= 0:
                     self.score += 1
@@ -430,7 +627,7 @@ def draw_info_box(screen, g, font):
     rx = x + icon_w + gap_in + t_w + gap_out
     draw_star(screen, rx + 12, cy)
     screen.blit(s_img, s_img.get_rect(midleft=(rx + icon_w + gap_in, cy)))
-    
+
 
 def draw_hud(screen, g, font, big, bold):
     _, base, length = CROSS_SIZES[g.cross_size]
@@ -640,7 +837,9 @@ def set_playing(playing):
 
 
 def main():
+    global SOUNDS
     pygame.init()
+    SOUNDS = init_sounds()
     screen = pygame.display.set_mode((W, H), pygame.SCALED)
     pygame.display.set_caption("OG TRAINING SCHOOL")
     for w in WEAPONS:
@@ -673,6 +872,7 @@ def main():
                 running = False
             elif key == pygame.K_F11:
                 pygame.display.toggle_fullscreen()
+                set_playing(state == "play")
             elif state == "menu":
                 items = menu_items(paused)
                 choice = None
@@ -761,6 +961,9 @@ def main():
                 set_playing(False)
             elif key == pygame.K_r:
                 g.reload()
+            elif key == pygame.K_F5:
+                g.reset()
+                play_sound("restart")
             elif key in (pygame.K_2, pygame.K_KP1):
                 g.switch(0)
             elif key in (pygame.K_3, pygame.K_KP2):
@@ -784,8 +987,7 @@ def main():
                          - int(keys[pygame.K_a] or keys[pygame.K_LEFT]))
             g.update(dt, direction)
             held = pygame.mouse.get_pressed()[0]
-            locked = locked and held     # the menu click must not fire the gun
-            if g.w['auto'] and held and not locked:
+            if held and g.w['auto']:
                 g.shoot()
             if g.time_left <= 0 and not g.saved:
                 save_score(g.score, g.name)
@@ -793,7 +995,7 @@ def main():
             draw_world(screen, g, MAPS[g.map])
             draw_weapon(screen, g)
             draw_hud(screen, g, font, big, bold)
-            if keys[pygame.K_TAB]:
+            if keys[pygame.K_TAB] or g.time_left <= 0:
                 draw_scoreboard(screen, g, font, big)
         else:
             draw_menu(screen, state, menu_items(paused), selected, font, big, g, typing, map_sel)
