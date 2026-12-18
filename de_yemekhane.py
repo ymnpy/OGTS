@@ -12,7 +12,7 @@ W, H = 1280, 720
 CX, CY = W // 2, H // 2
 
 # Settings you can tweak
-ROUND_TIME = 60
+ROUND_TIME = 20
 TARGET_COUNT = 3
 TARGET_RADIUS = 36      # egg white / meteor rock
 BULLSEYE_RADIUS = 14    # yolk / meteor core
@@ -80,6 +80,7 @@ THUMB_W, THUMB_H = 310, 174
 SAMPLE_RATE = 22050
 SOUNDS = {}
 SOUND_MUTED = False
+MENU_BG = None
 
 
 def _synth_sfx(kind, dur, vol=0.25):
@@ -222,13 +223,15 @@ def _synth_sfx(kind, dur, vol=0.25):
 
 def init_sounds():
     try:
-        if not pygame.mixer.get_init():
-            pygame.mixer.init(
-                frequency=SAMPLE_RATE,
-                size=-16,
-                channels=1,
-                buffer=512
-            )
+        # pygame.init() already started the mixer with default settings
+        # (44100 Hz stereo), so restart it in the format the sounds are made in.
+        pygame.mixer.quit()
+        pygame.mixer.init(
+            frequency=SAMPLE_RATE,
+            size=-16,
+            channels=1,
+            buffer=512
+        )
     except pygame.error:
         return {}
 
@@ -452,6 +455,22 @@ def paint_space():
     return bg
 
 
+def paint_menu_bg():
+    """Generic menu backdrop: dark gradient with a faint grid. Not tied to any map."""
+    bg = pygame.Surface((W, H)).convert()
+    for y in range(H):
+        t = y / H
+        pygame.draw.line(bg, (int(16 + 14 * t), int(20 + 16 * t), int(32 + 30 * t)),
+                         (0, y), (W, y))
+    grid = pygame.Surface((W, H), pygame.SRCALPHA)
+    for x in range(0, W, 64):
+        pygame.draw.line(grid, (255, 255, 255, 12), (x, 0), (x, H))
+    for y in range(0, H, 64):
+        pygame.draw.line(grid, (255, 255, 255, 12), (0, y), (W, y))
+    bg.blit(grid, (0, 0))
+    return bg
+
+
 def blur_surface(surf, amount, dim):
     small = pygame.transform.smoothscale(surf, (BG_W // amount, BG_H // amount))
     out = pygame.transform.smoothscale(small, (BG_W, BG_H))
@@ -518,7 +537,15 @@ def draw_world(screen, g, m):
 
 # ---------------------------------------------------------------- weapon
 def load_frames(name):
-    sheet = pygame.image.load(os.path.join(HERE, name)).convert_alpha()
+    try:
+        sheet = pygame.image.load(os.path.join(HERE, name)).convert_alpha()
+    except (pygame.error, OSError):
+        # placeholder gun so the game still runs without the art
+        sheet = pygame.Surface((512 * 4, 512), pygame.SRCALPHA)
+        for i in range(4):
+            pygame.draw.rect(sheet, (90, 90, 100, 255),
+                             (i * 512 + 120, 250, 330, 120), border_radius=16)
+
     if sheet.get_at((0, 0)).a == 255:
         sheet = sheet.convert()
         sheet.set_colorkey(sheet.get_at((0, 0)))
@@ -629,6 +656,40 @@ def draw_info_box(screen, g, font):
     screen.blit(s_img, s_img.get_rect(midleft=(rx + icon_w + gap_in, cy)))
 
 
+RADAR_R = 90            # radar radius in pixels
+RADAR_MARGIN = 24       # distance from the screen corner
+RADAR_SCALE = 0.1       # pixels per world unit (radar range = RADAR_R / RADAR_SCALE)
+RADAR_ALPHA = 120       # radar transparency: 0 = invisible, 255 = solid
+
+
+def draw_radar(screen, g):
+    """Top-left green radar centered on where you are aiming.
+    Targets beyond the radar range stick to the edge as smaller squares."""
+    r = RADAR_R
+    panel = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+    pygame.draw.circle(panel, (20, 120, 25, RADAR_ALPHA), (r, r), r)           # green disc
+
+    line = (8, 60, 10, RADAR_ALPHA + 60)                                       # crosshair lines
+    pygame.draw.line(panel, line, (0, r), (r * 2, r), 2)
+    pygame.draw.line(panel, line, (r, 0), (r, r * 2), 2)
+
+    aim_x = g.view_x + g.strafe
+    limit = r - 7
+    for t in g.targets:
+        dx = (t[0] - aim_x) * RADAR_SCALE
+        dy = (t[1] - g.view_y) * RADAR_SCALE
+        dist = math.hypot(dx, dy)
+        far = dist > limit
+        if far:
+            dx, dy = dx * limit / dist, dy * limit / dist
+        s = 6 if far else 9                                                    # square size
+        pygame.draw.rect(panel, (255, 0, 0, 170 if far else 255),
+                         (int(r + dx) - s // 2, int(r + dy) - s // 2, s, s))
+
+    pygame.draw.circle(panel, (8, 60, 10, RADAR_ALPHA + 60), (r, r), r, 2)     # border
+    screen.blit(panel, (RADAR_MARGIN, RADAR_MARGIN))
+
+
 def draw_hud(screen, g, font, big, bold):
     _, base, length = CROSS_SIZES[g.cross_size]
     color = CROSS_COLORS[g.cross_color][1]
@@ -638,6 +699,8 @@ def draw_hud(screen, g, font, big, bold):
                          (CX + sx * gap, CY + sy * gap),
                          (CX + sx * (gap + length), CY + sy * (gap + length)), 2)
     draw_info_box(screen, g, font)
+    # if g.time_left > 0:
+    #     draw_radar(screen, g)
     ammo = "Reloading..." if g.reload_left > 0 else f"{g.ammo}/{g.w['mag']}"
     write_right(screen, g.w['name'], (W - 24, H - 72), bold, GOLD)
     write_right(screen, ammo, (W - 24, H - 36), bold)
@@ -652,19 +715,19 @@ def draw_hud(screen, g, font, big, bold):
         border_radius=2,
     )
 
-    if g.time_left <= 0:
-        message = f"ROUND OVER - Score {g.score} - Enter to play again"
-        text_img = big.render(message, True, (240, 240, 240))
+    # if g.time_left <= 0:
+    #     message = f"ROUND OVER - Score {g.score} - Enter to play again"
+    #     text_img = big.render(message, True, (240, 240, 240))
 
-        padding = 40
-        panel_w = text_img.get_width() + padding * 2
-        panel_h = 70
+    #     padding = 40
+    #     panel_w = text_img.get_width() + padding * 2
+    #     panel_h = 70
 
-        panel = pygame.Rect(0, 0, panel_w, panel_h)
-        panel.center = (CX, CY - 80)
+    #     panel = pygame.Rect(0, 0, panel_w, panel_h)
+    #     panel.center = (CX, CY - 80)
 
-        pygame.draw.rect(screen, (30, 30, 35), panel, border_radius=10)
-        screen.blit(text_img, text_img.get_rect(center=panel.center))
+    #     pygame.draw.rect(screen, (30, 30, 35), panel, border_radius=10)
+    #     screen.blit(text_img, text_img.get_rect(center=panel.center))
 
 
 # ---------------------------------------------------------------- scores
@@ -733,8 +796,8 @@ def draw_scoreboard(screen, g, font, big):
     for i, (label, value) in enumerate(rows):
         write(screen, label, (CX - 110, 155 + i * 34), font)
         write(screen, str(value), (CX + 110, 155 + i * 34), font)
-    write(screen, "TOP 3 SCORES", (CX, 420), big, GOLD)
-    draw_score_table(screen, 460, font, 3, 30)
+    write(screen, "TOP 5 SCORES", (CX, 420), big, GOLD)
+    draw_score_table(screen, 460, font, 5, 30)
 
 
 # ---------------------------------------------------------------- menus
@@ -773,7 +836,7 @@ def draw_map_picker(screen, font, big, map_sel):
 
 
 def draw_menu(screen, state, items, selected, font, big, g, typing, map_sel):
-    screen.blit(MAPS[g.map]['bg'], (-AREA_X, -AREA_Y))
+    screen.blit(MENU_BG, (0, 0))
     if state == "maps":
         draw_map_picker(screen, font, big, map_sel)
         return
@@ -837,10 +900,11 @@ def set_playing(playing):
 
 
 def main():
-    global SOUNDS
+    global SOUNDS, MENU_BG
     pygame.init()
     SOUNDS = init_sounds()
     screen = pygame.display.set_mode((W, H), pygame.SCALED)
+    MENU_BG = paint_menu_bg()      # after set_mode, since it uses convert()
     pygame.display.set_caption("OG TRAINING SCHOOL")
     for w in WEAPONS:
         load_frames(w['sheet'])
@@ -853,8 +917,9 @@ def main():
     clock = pygame.time.Clock()
     g = Game()
     state, selected, map_sel, running = "menu", 0, 0, True
-    paused = dragging = locked = typing = repeat_on = False
+    paused = dragging = typing = repeat_on = False
     set_playing(False)
+    wait_release = False    # ignore the mouse button that was clicked to enter the game
 
     def start_round(map_index):
         g.map = map_index
@@ -890,7 +955,8 @@ def main():
                     choice = "Resume game"
                 if choice == "Resume game":
                     g.name = g.name.strip() or HOST
-                    state, paused, locked = "play", False, True
+                    state, paused = "play", False
+                    wait_release = True
                     set_playing(True)
                 elif choice in ("Start game", "New game"):
                     state, map_sel = "maps", g.map
@@ -916,7 +982,8 @@ def main():
                     pick = map_sel
                 if pick is not None:
                     start_round(pick)
-                    state, paused, locked = "play", False, True
+                    state, paused = "play", False
+                    wait_release = True
                     set_playing(True)
             elif state in ("scores", "controls"):
                 if back:
@@ -987,7 +1054,9 @@ def main():
                          - int(keys[pygame.K_a] or keys[pygame.K_LEFT]))
             g.update(dt, direction)
             held = pygame.mouse.get_pressed()[0]
-            if held and g.w['auto']:
+            if not held:
+                wait_release = False
+            if held and g.w['auto'] and not wait_release:
                 g.shoot()
             if g.time_left <= 0 and not g.saved:
                 save_score(g.score, g.name)
